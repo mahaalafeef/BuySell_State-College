@@ -152,3 +152,9 @@ At `/sell/ai` a member adds up to 5 photos (or takes one with the phone camera) 
 ### Writing helper and place recognition
 
 Inside the listing form, the **Writing helper** (`src/components/WritingHelper.tsx`, server side in `src/app/ai-suggest-actions.ts`) offers 3 title ideas, a clearer description and a detected location. Nothing changes until the person taps "Use". It also fills in the Location field by itself (in the browser, no AI needed) when it finds a place in the title or description and the field is empty. Local places, streets, landmarks and ZIP codes are listed in `src/lib/localPlaces.ts`: add your own there. House numbers are dropped from detected street addresses so nobody posts their home number by accident. Shared AI code is in `src/lib/aiProviders.ts`.
+
+## Install as an app (PWA)
+
+The site can be installed on a phone like an app (`/install` explains how, and the footer links to it). It is a Progressive Web App: `src/app/manifest.ts` (name, colors, icons, shortcuts), `public/sw.js` (a tiny service worker that only shows `public/offline.html` when there is no internet and never stores listings or account pages), and icons in `public/icons/` made from `public/logo.png`. For crisper icons replace `public/logo.png` with a square 1024x1024 version and re-create the three files in `public/icons/` (192, 512, and 512 maskable with the badge inside the middle 70%).
+
+The middleware lets `/install`, `/manifest.webmanifest`, `/sw.js` and `/offline.html` through without a sign-in: keep them in the open list or installing breaks for logged-out visitors.

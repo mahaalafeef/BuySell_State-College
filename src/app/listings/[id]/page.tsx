@@ -1,15 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { OpenChatButton } from "@/components/OpenChatButton";
 import { PhotoGallery } from "@/components/PhotoGallery";
 import { ShareButton } from "@/components/ShareButton";
 import { Stars } from "@/components/Stars";
 import { StatusBadge } from "@/components/StatusBadge";
-import { formatListingId, formatListingPrice, formatPosted } from "@/lib/config";
+import { SHOW_SELLER_CONTACT, formatListingId, formatListingPrice, formatPosted } from "@/lib/config";
 import { db } from "@/lib/db";
+import { startConversation } from "@/app/message-actions";
 import { canManageListing, getActiveMember, hasMemberAccess } from "@/lib/memberAccess";
-import { MESSAGE_NOTICE } from "@/lib/messages";
 import { displayName, getSellerRating, reviewCountText } from "@/lib/reviews";
 import { isAdmin } from "@/lib/session";
 
@@ -62,14 +61,11 @@ export default async function ListingPage({ params }: Params) {
       : null;
   const rating = seller ? await getSellerRating(seller.id) : null;
 
-  // In-site messaging: a signed-in member can message the seller of a listing that belongs to a member account
+  // Messaging: members can write to the seller on the site (the admin can read these messages)
   const me = await getActiveMember();
-  const canMessage =
-    !!me && !!seller && seller.id !== me.id && (listing.status === "APPROVED" || listing.status === "SALE_PENDING");
-  const existingChat =
-    me && canMessage
-      ? await db.conversation.findFirst({ where: { listingId: listing.id, buyerId: me.id }, select: { id: true } })
-      : null;
+  const isOpen = listing.status === "APPROVED" || listing.status === "SALE_PENDING";
+  const canMessage = isOpen && !!me && !!listing.ownerId && me.id !== listing.ownerId;
+  const showContact = SHOW_SELLER_CONTACT || !listing.ownerId || admin || owner;
 
   const photos = listing.images.length ? listing.images : listing.imageUrl ? [listing.imageUrl] : [];
 
@@ -142,42 +138,30 @@ export default async function ListingPage({ params }: Params) {
           (isMember ? (
             <div className="rounded-lg border border-line bg-white p-4">
               <p className="font-semibold">Contact the seller</p>
-              <p className="mt-1 break-words">{listing.contact}</p>
+              {canMessage && (
+                <form action={startConversation.bind(null, listing.id)} className="mt-2">
+                  <button className="btn-primary">Message the seller</button>
+                  <p className="mt-1 text-xs text-muted">
+                    Messages on this site can be read by the site admin to keep members safe.
+                  </p>
+                </form>
+              )}
+              {showContact && <p className="mt-2 break-words">{listing.contact}</p>}
               {listing.status === "SALE_PENDING" && (
                 <p className="mt-2 rounded-md bg-blue-100 p-2 text-sm text-blue-900">
                   The seller has a sale pending, so this may no longer be available.
                 </p>
               )}
-              {(canMessage || (listing.whatsapp && (listing.status === "APPROVED" || listing.status === "SALE_PENDING"))) && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {canMessage &&
-                    (existingChat ? (
-                      <OpenChatButton detail={{ conversationId: existingChat.id }} className="btn-primary">
-                        Open your chat
-                      </OpenChatButton>
-                    ) : (
-                      <OpenChatButton
-                        detail={{
-                          newChat: { listingId: listing.id, listingTitle: listing.title, sellerName: displayName(seller?.name ?? "the seller") },
-                        }}
-                        className="btn-primary"
-                      >
-                        Message seller
-                      </OpenChatButton>
-                    ))}
-                  {listing.whatsapp && (listing.status === "APPROVED" || listing.status === "SALE_PENDING") && (
-                    <a
-                      href={`/contact/${listing.id}`}
-                      target="_blank"
-                      rel="nofollow noopener noreferrer"
-                      className={canMessage ? "btn-ghost" : "btn-primary"}
-                    >
-                      Message on WhatsApp
-                    </a>
-                  )}
-                </div>
+              {showContact && listing.whatsapp && (listing.status === "APPROVED" || listing.status === "SALE_PENDING") && (
+                <a
+                  href={`/contact/${listing.id}`}
+                  target="_blank"
+                  rel="nofollow noopener noreferrer"
+                  className="btn-primary mt-3"
+                >
+                  Message on WhatsApp
+                </a>
               )}
-              {canMessage && <p className="mt-2 text-xs text-muted">{MESSAGE_NOTICE}</p>}
               <p className="mt-3 text-xs text-muted">
                 This site only connects people and is not part of any sale or rental. Meet in a public place, inspect
                 before you pay, and beware of scams. See the{" "}
@@ -189,11 +173,11 @@ export default async function ListingPage({ params }: Params) {
             </div>
           ) : (
             <div className="rounded-lg border border-line bg-white p-4">
-              <p className="font-semibold">Contact details are for members</p>
-              <p className="mt-1 text-sm text-muted">Log in or create a free account to see how to reach the seller.</p>
+              <p className="font-semibold">Contact details are for approved members</p>
+              <p className="mt-1 text-sm text-muted">Log in or request to join to see how to reach the seller.</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <Link href="/signup" className="btn-primary">Create account</Link>
-                <Link href="/login" className="btn-ghost">Member log in</Link>
+                <Link href="/login" className="btn-primary">Member log in</Link>
+                <Link href="/join" className="btn-ghost">Request to join</Link>
               </div>
             </div>
           ))}

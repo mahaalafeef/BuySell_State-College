@@ -118,43 +118,25 @@ WhatsApp does not let a website post into an ordinary group automatically for fr
 - The message contains only public details. Contact details stay members-only.
 - **Link previews:** `generateMetadata` on `/listings/[id]` adds Open Graph tags, so pasting the link into WhatsApp shows the photo, title, and price.
 
-## Email sign-up (no approval)
+## Gmail sign-up, emailed password links, and messaging
 
-Anyone can create an account at `/signup` with a name, email and password and is signed in straight away.
+**Email (free).** Set `GMAIL_USER` (a Gmail address, ideally a dedicated one for the site) and `GMAIL_APP_PASSWORD` (a 16-character "app password" from Google Account, Security, 2-Step Verification, App passwords) in Vercel. Mail is sent through Gmail with `nodemailer` (about 500 emails a day). Alternatively use Resend (`RESEND_API_KEY` and `EMAIL_FROM`, which needs a domain you own). Admin alerts go to `ADMIN_EMAIL`, or to `GMAIL_USER` if that is not set. If email is not set up or a send fails, the site falls back to the earlier behaviour (the link is shown on screen, and the admin sends it on WhatsApp).
 
-- `src/app/signup-actions.ts`: creates the member (already `APPROVED`) and signs them in. Limited to 5 attempts per hour per visitor.
-- Members who sign up with an email have no WhatsApp number (`JoinRequest.whatsapp` is now optional, and `JoinRequest.email` is unique).
-- `/login` accepts an email or a WhatsApp number, so members who joined the old way can still log in.
-- Optional: set `SIGNUP_ALLOWED_EMAIL_DOMAINS="psu.edu"` to only allow certain email domains.
-- Forgotten passwords: the member asks on `/login`, the admin gets it in `/admin/resets`, checks it is them, and sends the reset link by email or WhatsApp.
-- The old "Request to join" flow at `/join` still works if you ever want manual approval again.
+- New members must give a Gmail address. It is stored in one standard form (`lib/emailAddress.ts`: dots and `+tags` are ignored, `googlemail.com` becomes `gmail.com`), so one inbox can only have one account.
+- The personal link is emailed only to that address, which is what proves the address belongs to the applicant. It is not shown on screen when the email goes out.
+- On approval, `approveJoin` emails the link to choose a password. Members log in with their Gmail address or their WhatsApp number.
+- "Forgot your password?" emails a one-hour, one-time link (`lib/members.ts`: `resetLink`, `/members/reset`). Members with no Gmail on file (older members) still go through the admin's `/admin/resets` page.
 
-## Buyer and seller messages (admin can read them)
+**Messaging.** `/messages` (inbox) and `/messages/[id]` (thread) for approved members; "Message the seller" on listings that belong to a member account. Messages are stored in `Conversation` and `Message`. The page refreshes itself every few seconds. A recipient gets an email alert for the first unread message in a burst.
 
-- Members message a seller from the listing page (only listings that belong to a member account). Conversations live at `/messages` and `/messages/[id]`.
-- You can read every conversation, read-only, at `/admin/messages` (search by name, listing, or words in a message).
-- Members are told on every message screen, and in the Privacy Policy, that the site team can read messages. Keep that notice if you keep the feature.
-- Limit: 30 messages per member per hour (`MESSAGES_PER_HOUR` in `src/lib/messages.ts`).
-- Tables: `Conversation` and `Message` in `prisma/schema.prisma`.
+- The admin can read everything at `/admin/messages` (live), hide single messages, delete a conversation, or ban either person from the same page. A conversation is marked "Needs a look" when a member reports it or a message contains a scam-type word (`lib/messageRules.ts`). Nothing is blocked automatically.
+- Members are told on every messages page, on the listing, in the Terms, and in the Privacy Policy that the admin can read messages. Keep it that way: private messages should not be monitored without telling people.
+- `SHOW_SELLER_CONTACT` in `lib/config.ts` (default `true`) controls whether sellers' own contact details are shown next to the message button. Set it to `false` to make messages the only way to reach sellers.
 
-### Chat pop-up
+## No fake emails: confirmation before the admin sees a request
 
-Signed-in members get a "Messages" bubble (bottom left) on every page, so they can chat while browsing. It lives in `src/components/MessagesWidget.tsx`, is mounted in `src/app/layout.tsx`, and reads from `/api/messages`. The "Message the seller" button on a listing and the "Messages" link in the header open it. The full pages at `/messages` still work.
-
-## Quick post with AI
-
-At `/sell/ai` a member adds up to 5 photos (or takes one with the phone camera) and writes a few words. The photos upload to the site's photo storage, then `src/app/ai-listing-actions.ts` sends them and the note to Anthropic, which returns a draft (title, polished description, category, condition, location and a list of things to check). The draft opens in the normal listing form so the member can change anything and tick the Terms box before posting. Nothing is posted automatically, and new listings still follow your normal approval setting.
-
-- Needs an AI key in Vercel: `GEMINI_API_KEY` (Google, has a free tier) or `ANTHROPIC_API_KEY` (paid). If both are set, Anthropic is used unless `AI_PROVIDER=gemini`. Without it (or if the AI can't be reached), the page still works: `src/lib/smartFallback.ts` cuts a short title off the note, tidies the writing and finds the place using `src/lib/localPlaces.ts`. The review banner always says whether AI was used and, if not, why. Optional `SITE_AREA` tells the AI about your area.
-- Limits: 10 drafts per member per hour, and `AI_LISTING_DAILY_LIMIT` (default 200) for the whole site per day.
-- Only photos uploaded to the site's own storage are ever sent to the AI.
-
-### Writing helper and place recognition
-
-Inside the listing form, the **Writing helper** (`src/components/WritingHelper.tsx`, server side in `src/app/ai-suggest-actions.ts`) offers 3 title ideas, a clearer description and a detected location. Nothing changes until the person taps "Use". It also fills in the Location field by itself (in the browser, no AI needed) when it finds a place in the title or description and the field is empty. Local places, streets, landmarks and ZIP codes are listed in `src/lib/localPlaces.ts`: add your own there. House numbers are dropped from detected street addresses so nobody posts their home number by accident. Shared AI code is in `src/lib/aiProviders.ts`.
-
-## Install as an app (PWA)
-
-The site can be installed on a phone like an app (`/install` explains how, and the footer links to it). It is a Progressive Web App: `src/app/manifest.ts` (name, colors, icons, shortcuts), `public/sw.js` (a tiny service worker that only shows `public/offline.html` when there is no internet and never stores listings or account pages), and icons in `public/icons/` made from `public/logo.png`. For crisper icons replace `public/logo.png` with a square 1024x1024 version and re-create the three files in `public/icons/` (192, 512, and 512 maskable with the badge inside the middle 70%).
-
-The middleware lets `/install`, `/manifest.webmanifest`, `/sw.js` and `/offline.html` through without a sign-in: keep them in the open list or installing breaks for logged-out visitors.
+- A new sign-up is saved with status `UNVERIFIED` and is hidden from `/admin/join`. The applicant gets a "Confirm my email" message at their Gmail. When they open the link and press the button (`/members/verify`, action `confirmEmail`), the request becomes `PENDING`, `emailVerifiedAt` is set, and only then is the admin notified. A made-up or someone else's Gmail address can never put a request in front of the admin.
+- It is a button on purpose: some mail scanners open every link, which would otherwise confirm an address the owner never saw.
+- Safeguards: `approveJoin` refuses a request whose email is not confirmed; at most 3 confirmation emails per address per hour; unconfirmed sign-ups are deleted after 7 days; confirming re-checks that nobody took the address or number in the meantime.
+- If no email service is configured (`GMAIL_USER` and `GMAIL_APP_PASSWORD`), sign-ups show a "paused" message instead of skipping the check.
+- This proves the person can open that inbox. It does not prove who they are, so keep checking the name, WhatsApp number and Penn State or State College connection before approving.

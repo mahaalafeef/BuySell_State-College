@@ -1,64 +1,35 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
-import { sendMessage, startConversation } from "@/app/message-actions";
-import { MAX_MESSAGE_LENGTH } from "@/lib/messages";
+import { useActionState } from "react";
+import type { MessageState } from "@/app/message-actions";
+import { MAX_MESSAGE_LENGTH } from "@/lib/messageRules";
 import { SubmitButton } from "./SubmitButton";
 
-/** Reply box inside an existing conversation. */
-export function ReplyForm({ conversationId }: { conversationId: string }) {
-  const [state, action] = useActionState(sendMessage, undefined);
-  const formRef = useRef<HTMLFormElement>(null);
-
-  useEffect(() => {
-    if (state?.ok) formRef.current?.reset();
-  }, [state]);
-
+export function MessageForm({ action }: { action: (prev: MessageState, fd: FormData) => Promise<MessageState> }) {
+  const [state, formAction] = useActionState(action, undefined);
   return (
-    <form ref={formRef} action={action} className="space-y-2">
-      <input type="hidden" name="conversationId" value={conversationId} />
-      {state?.error && (
-        <p role="alert" className="rounded-md bg-danger/10 p-2.5 text-sm text-danger">
-          {state.error}
-        </p>
-      )}
-      <label htmlFor="reply-body" className="sr-only">
+    <form action={formAction} className="space-y-2">
+      <label htmlFor="message-body" className="block font-semibold">
         Your message
       </label>
-      <textarea id="reply-body" name="body" required maxLength={MAX_MESSAGE_LENGTH} rows={3} placeholder="Write a message…" className="input" />
-      <SubmitButton pendingText="Sending…" className="btn-primary">
-        Send
-      </SubmitButton>
-    </form>
-  );
-}
-
-/** First message to a seller, shown on a listing page. */
-export function NewMessageForm({ listingId }: { listingId: string }) {
-  const [state, action] = useActionState(startConversation, undefined);
-
-  return (
-    <form action={action} className="space-y-2">
-      <input type="hidden" name="listingId" value={listingId} />
+      {/* the key changes after each send, which clears the box */}
+      <textarea
+        key={state?.n ?? 0}
+        id="message-body"
+        name="body"
+        rows={3}
+        required
+        maxLength={MAX_MESSAGE_LENGTH}
+        className="input"
+        placeholder="Write your message…"
+      />
       {state?.error && (
-        <p role="alert" className="rounded-md bg-danger/10 p-2.5 text-sm text-danger">
+        <p role="alert" className="text-danger">
           {state.error}
         </p>
       )}
-      <label htmlFor="first-message" className="sr-only">
-        Your message to the seller
-      </label>
-      <textarea
-        id="first-message"
-        name="body"
-        required
-        maxLength={MAX_MESSAGE_LENGTH}
-        rows={3}
-        placeholder="Hi! Is this still available?"
-        className="input"
-      />
       <SubmitButton pendingText="Sending…" className="btn-primary">
-        Send message
+        Send
       </SubmitButton>
     </form>
   );

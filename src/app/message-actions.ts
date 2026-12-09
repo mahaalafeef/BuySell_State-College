@@ -2,157 +2,170 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import { emailNewMessage, notifyAdminReport } from "@/lib/email";
 import { getActiveMember } from "@/lib/memberAccess";
-import { cleanMessage, MESSAGES_PER_HOUR } from "@/lib/messages";
+import { siteUrl } from "@/lib/members";
+import { MAX_MESSAGE_LENGTH, WATCH_PATTERN } from "@/lib/messageRules";
 import { checkLimit, recordEvent } from "@/lib/ratelimit";
+import { displayName } from "@/lib/reviews";
+import { isAdmin } from "@/lib/session";
 
-export type MessageState = { error?: string; ok?: boolean } | undefined;
+export type MessageState = { ok?: boolean; error?: string; n?: number } | undefined;
 
-type Me = { id: string; name: string };
+/** A member opens (or continues) a conversation with the seller of a listing. */
+export async function startConversation(listingId: string) {
+  const me = await getActiveMember();
+  if (!me) redirect("/members");
 
-function refresh(conversationId?: string) {
-  if (conversationId) revalidatePath(`/messages/${conversationId}`);
-  revalidatePath("/messages");
-  revalidatePath("/admin/messages");
-}
-
-/** Keeps one member from flooding others. Returns an error message, or null if they may send. */
-async function tooMany(me: Me): Promise<string | null> {
-  const key = `m:${me.id}`;
-  if (await checkLimit("message", key, MESSAGES_PER_HOUR)) {
-    return "You've sent a lot of messages. Please wait a while before sending more.";
-  }
-  await recordEvent("message", key);
-  return null;
-}
-
-/** A buyer writes to a seller about a listing: starts the conversation, or adds to the one that already exists. */
-async function writeToSeller(me: Me, listingId: string, text: string): Promise<{ id: string } | { error: string }> {
   const listing = await db.listing.findUnique({
     where: { id: listingId },
-    select: { id: true, title: true, status: true, ownerId: true },
+    select: { id: true, title: true, ownerId: true, status: true },
   });
-  if (!listing || !listing.ownerId || (listing.status !== "APPROVED" && listing.status !== "SALE_PENDING")) {
-    return { error: "This listing can't receive messages." };
-  }
-  if (listing.ownerId === me.id) return { error: "This is your own listing." };
+  const open = listing && (listing.status === "APPROVED" || listing.status === "SALE_PENDING");
+  if (!listing || !open || !listing.ownerId || listing.ownerId === me.id) redirect(`/listings/${listingId}`);
 
-  const seller = await db.joinRequest.findFirst({ where: { id: listing.ownerId, status: "APPROVED" }, select: { id: true } });
-  if (!seller) return { error: "The seller can't be reached right now." };
+  const seller = await db.joinRequest.findUnique({ where: { id: listing.ownerId }, select: { status: true } });
+  if (seller?.status !== "APPROVED") redirect(`/listings/${listingId}`);
 
-  const limited = await tooMany(me);
-  if (limited) return { error: limited };
-
-  const append = async (conversationId: string) => {
-    await db.$transaction([
-      db.message.create({ data: { conversationId, senderId: me.id, body: text } }),
-      db.conversation.update({ where: { id: conversationId }, data: { lastMessageAt: new Date(), sellerUnread: true } }),
-    ]);
-    return { id: conversationId };
-  };
-
-  const existing = await db.conversation.findFirst({ where: { listingId: listing.id, buyerId: me.id }, select: { id: true } });
-  if (existing) return append(existing.id);
-
-  try {
-    const created = await db.conversation.create({
-      data: {
-        listingId: listing.id,
-        listingTitle: listing.title,
-        buyerId: me.id,
-        sellerId: listing.ownerId,
-        sellerUnread: true,
-        messages: { create: { senderId: me.id, body: text } },
-      },
+  let convo = await db.conversation.findFirst({ where: { listingId, buyerId: me.id }, select: { id: true } });
+  if (!convo) {
+    if (await checkLimit("convo", me.id, 10)) redirect("/messages?limit=1");
+    await recordEvent("convo", me.id);
+    convo = await db.conversation.create({
+      data: { listingId, listingTitle: listing.title, buyerId: me.id, sellerId: listing.ownerId },
       select: { id: true },
     });
-    return { id: created.id };
-  } catch (err) {
-    // Two taps at the same moment: use the conversation that was just made
-    if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) throw err;
-    const again = await db.conversation.findFirst({ where: { listingId: listing.id, buyerId: me.id }, select: { id: true } });
-    if (!again) throw err;
-    return append(again.id);
   }
+  redirect(`/messages/${convo.id}`);
 }
 
-/** Either person replies in an existing conversation. */
-async function reply(me: Me, conversationId: string, text: string): Promise<{ ok: true } | { error: string }> {
+/** Sends a message in a conversation the member is part of. */
+export async function sendMessage(conversationId: string, _prev: MessageState, fd: FormData): Promise<MessageState> {
+  const me = await getActiveMember();
+  if (!me) redirect("/members");
+
   const convo = await db.conversation.findUnique({
     where: { id: conversationId },
-    select: { id: true, buyerId: true, sellerId: true },
+    select: {
+      id: true,
+      buyerId: true,
+      sellerId: true,
+      buyerUnread: true,
+      sellerUnread: true,
+      listingTitle: true,
+      buyer: { select: { name: true, email: true, status: true } },
+      seller: { select: { name: true, email: true, status: true } },
+    },
   });
-  if (!convo || (convo.buyerId !== me.id && convo.sellerId !== me.id)) return { error: "Conversation not found." };
+  if (!convo || (convo.buyerId !== me.id && convo.sellerId !== me.id)) {
+    return { error: "This conversation isn't available." };
+  }
+
+  const body = String(fd.get("body") ?? "").trim();
+  if (!body) return { error: "Write a message first." };
+  if (body.length > MAX_MESSAGE_LENGTH) return { error: `Please keep messages under ${MAX_MESSAGE_LENGTH} characters.` };
 
   const iAmBuyer = convo.buyerId === me.id;
-  const otherId = iAmBuyer ? convo.sellerId : convo.buyerId;
-  const other = await db.joinRequest.findFirst({ where: { id: otherId, status: "APPROVED" }, select: { id: true } });
-  if (!other) return { error: "This person can't be reached right now." };
+  const other = iAmBuyer ? convo.seller : convo.buyer;
+  if (other.status !== "APPROVED") return { error: "This person is no longer on the site, so you can't message them." };
 
-  const limited = await tooMany(me);
-  if (limited) return { error: limited };
+  if (await checkLimit("message", me.id, 40)) {
+    return { error: "You're sending messages very quickly. Please wait a little and try again." };
+  }
+  await recordEvent("message", me.id);
+
+  const flagged = WATCH_PATTERN.test(body);
+  const theirUnreadBefore = iAmBuyer ? convo.sellerUnread : convo.buyerUnread;
 
   await db.$transaction([
-    db.message.create({ data: { conversationId, senderId: me.id, body: text } }),
+    db.message.create({ data: { conversationId: convo.id, senderId: me.id, body } }),
     db.conversation.update({
-      where: { id: conversationId },
-      data: iAmBuyer ? { lastMessageAt: new Date(), sellerUnread: true } : { lastMessageAt: new Date(), buyerUnread: true },
+      where: { id: convo.id },
+      data: {
+        lastMessageAt: new Date(),
+        ...(iAmBuyer ? { sellerUnread: { increment: 1 } } : { buyerUnread: { increment: 1 } }),
+        ...(flagged ? { flaggedAt: new Date() } : {}),
+      },
     }),
   ]);
-  return { ok: true };
+
+  // One email nudge per burst: only when they had nothing waiting before this message
+  if (theirUnreadBefore === 0 && other.email) {
+    await emailNewMessage({
+      to: other.email,
+      name: other.name,
+      fromName: displayName(me.name),
+      listingTitle: convo.listingTitle,
+      link: `${siteUrl()}/messages/${convo.id}`,
+    });
+  }
+
+  revalidatePath("/messages");
+  revalidatePath(`/messages/${convo.id}`);
+  revalidatePath(`/admin/messages/${convo.id}`);
+  revalidatePath("/admin/messages");
+  revalidatePath("/admin");
+  return { ok: true, n: Date.now() };
 }
 
-/* ---------- Full-page forms (/messages and the listing page without JavaScript) ---------- */
-
-export async function startConversation(_prev: MessageState, fd: FormData): Promise<MessageState> {
+/** A member asks the admin to look at a conversation. */
+export async function reportConversation(conversationId: string, _prev: MessageState, fd: FormData): Promise<MessageState> {
   const me = await getActiveMember();
-  if (!me) redirect("/login");
-  const cleaned = cleanMessage(fd.get("body"));
-  if ("error" in cleaned) return { error: cleaned.error };
+  if (!me) redirect("/members");
 
-  const result = await writeToSeller(me, String(fd.get("listingId") ?? ""), cleaned.text);
-  if ("error" in result) return { error: result.error };
-  refresh(result.id);
-  redirect(`/messages/${result.id}`);
+  const convo = await db.conversation.findUnique({
+    where: { id: conversationId },
+    select: { id: true, buyerId: true, sellerId: true, listingTitle: true },
+  });
+  if (!convo || (convo.buyerId !== me.id && convo.sellerId !== me.id)) return { error: "This conversation isn't available." };
+
+  const reason = String(fd.get("reason") ?? "").trim().slice(0, 300) || "Reported by a member";
+  await db.conversation.update({
+    where: { id: convo.id },
+    data: { reportedAt: new Date(), flaggedAt: new Date(), reportReason: reason },
+  });
+  await notifyAdminReport({
+    reporter: displayName(me.name),
+    listingTitle: convo.listingTitle,
+    reason,
+    link: `${siteUrl()}/admin/messages/${convo.id}`,
+  });
+  revalidatePath("/admin/messages");
+  revalidatePath("/admin");
+  return { ok: true, n: Date.now() };
 }
 
-export async function sendMessage(_prev: MessageState, fd: FormData): Promise<MessageState> {
-  const me = await getActiveMember();
-  if (!me) redirect("/login");
-  const cleaned = cleanMessage(fd.get("body"));
-  if ("error" in cleaned) return { error: cleaned.error };
+/* ---------------- Admin ---------------- */
 
-  const id = String(fd.get("conversationId") ?? "");
-  const result = await reply(me, id, cleaned.text);
-  if ("error" in result) return { error: result.error };
-  refresh(id);
-  return { ok: true };
+async function requireAdmin() {
+  if (!(await isAdmin())) redirect("/admin/login");
 }
 
-/* ---------- Pop-up chat (called from the chat bubble, no page change) ---------- */
-
-export async function startChat(listingId: string, body: string): Promise<{ id?: string; error?: string }> {
-  const me = await getActiveMember();
-  if (!me) return { error: "Please log in to send messages." };
-  const cleaned = cleanMessage(body);
-  if ("error" in cleaned) return { error: cleaned.error };
-
-  const result = await writeToSeller(me, listingId, cleaned.text);
-  if ("error" in result) return { error: result.error };
-  refresh(result.id);
-  return { id: result.id };
+/** Hide (or show again) one message. Members then see "removed by the admin". */
+export async function setMessageHidden(messageId: string, hidden: boolean) {
+  await requireAdmin();
+  const m = await db.message.update({ where: { id: messageId }, data: { hidden }, select: { conversationId: true } });
+  revalidatePath(`/admin/messages/${m.conversationId}`);
+  revalidatePath(`/messages/${m.conversationId}`);
 }
 
-export async function sendChat(conversationId: string, body: string): Promise<{ ok?: boolean; error?: string }> {
-  const me = await getActiveMember();
-  if (!me) return { error: "Please log in to send messages." };
-  const cleaned = cleanMessage(body);
-  if ("error" in cleaned) return { error: cleaned.error };
+/** The admin has looked at it: clear the "needs a look" mark. */
+export async function clearConversationFlag(conversationId: string) {
+  await requireAdmin();
+  await db.conversation.update({
+    where: { id: conversationId },
+    data: { flaggedAt: null, reportedAt: null, reportReason: null },
+  });
+  revalidatePath("/admin/messages");
+  revalidatePath(`/admin/messages/${conversationId}`);
+  revalidatePath("/admin");
+}
 
-  const result = await reply(me, conversationId, cleaned.text);
-  if ("error" in result) return { error: result.error };
-  refresh(conversationId);
-  return { ok: true };
+export async function deleteConversation(conversationId: string) {
+  await requireAdmin();
+  await db.conversation.delete({ where: { id: conversationId } });
+  revalidatePath("/admin/messages");
+  revalidatePath("/admin");
+  redirect("/admin/messages");
 }

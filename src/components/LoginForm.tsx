@@ -15,15 +15,15 @@ export function LoginForm() {
         </p>
       )}
       <div>
-        <label htmlFor="login-id" className="mb-1 block font-semibold">
-          Email or WhatsApp number
+        <label htmlFor="login-phone" className="mb-1 block font-semibold">
+          Gmail address or WhatsApp number
         </label>
         <input
-          id="login-id"
-          name="identifier"
+          id="login-phone"
+          name="phone"
           required
           autoComplete="username"
-          placeholder="you@example.com"
+          placeholder="name@gmail.com"
           className="input"
         />
       </div>
@@ -37,11 +37,11 @@ export function LoginForm() {
         Log in
       </SubmitButton>
       <p className="text-sm text-muted">
-        New here?{" "}
-        <Link href="/signup" className="font-semibold text-brand underline">
-          Create an account
-        </Link>{" "}
-        with your email. If you joined through WhatsApp, log in with your WhatsApp number, or open the personal link we sent you to choose your password.
+        First time? Open the link we emailed you to choose your password. Not a member yet?{" "}
+        <Link href="/join" className="font-semibold text-brand underline">
+          Request to join
+        </Link>
+        .
       </p>
     </form>
   );
